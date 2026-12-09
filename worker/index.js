@@ -71,7 +71,7 @@ export class MatchRoom {
    if(parts.length>1)g.last.draw=e.drawInfo(parts,r);
    e.resolvePlay(a,b,...cs,r);
    room.events.unshift({turn:g.turn,cards:cs.map(c=>({name:c[0],cost:c[1]})),w,result:g.last.result,scores:g.scores.slice()});
-   room.events=room.events.slice(0,80);g.log=[];room.moves=[null,null];room.deadline=g.over?null:Date.now()+TURN_MS+2500;
+   room.events=room.events.slice(0,80);g.log=[];room.moves=[null,null];room.deadline=g.over?null:Date.now()+TURN_MS+(parts.length>1?3850:2500)+1500;
   }
   this.save(room);await this.schedule(room);return json(snapshot(room,i));
  }
