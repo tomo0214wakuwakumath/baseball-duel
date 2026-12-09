@@ -16,16 +16,16 @@ function drawInfo(parts,r){
 }
 function resolvePlay(i,j,a,b,r){let cs=[a,b],oldR=g.p.map(p=>p.r),oldK=g.p.map(p=>p.k),before=g.scores.slice(),oldO=g.o;let w=Number(!!a[4])-Number(!!b[4])||a[1]-b[1];w=Math.sign(w);g.p.forEach((p,k)=>{p.cost-=cs[k][1]*10;if(w===0||(w===1?k===1:k===0))p.cost+=cs[k][1];let idx=[i,j][k],t=att()===k?0:1;if(idx){let h=p.hand[t];[h[idx-1],h[4]]=[h[4],h[idx-1]]}});let msg='',result='';if(!w){result=g.s===2?'三振！':'ストライク';strikes();msg='同コスト・'+result}else {let k=w===1?0:1;result=effect(cs[k],g.p[k],r);msg=(k?'CPU':'あなた')+'のカード発動 '+result}g.last.phase='resolved';g.last.w=w;g.last.result=result;g.p.forEach((p,k)=>{if(cs[k][3]==='roulette'&&!(w!==0&&(w===1?0:1)===k&&msg.includes('本塁打')))p.r=Math.min(100,oldR[k]+10);if(cs[k][3]==='knuckle'&&!(w!==0&&(w===1?0:1)===k&&msg.includes('アウト！')))p.k=Math.min(100,oldK[k]+10);p.cost=Math.min(150,p.cost+30)});g.turn++;if(g.publicUsed){for(let k=0;k<2;k++){let t=att()===k?0:1;let u=g.publicUsed[k][t];u[cs[k][0]]=(u[cs[k][0]]||0)+1;g.lastUsed[k][t]=cs[k][1]>0?cs[k][0]:g.lastUsed[k][t]}}g.log.unshift(`${g.turn}. あなた ${a[0]}(${a[1]}) / CPU ${b[0]}(${b[1]}) → ${msg} ｜${g.scores[0]}–${g.scores[1]} / ${g.o}アウト B${g.b} S${g.s}`);if(g.half&&g.scores[att()]>g.scores[1-att()])g.over=true;else if(g.o>=3){if(g.half){if(g.scores[0]!==g.scores[1])g.over=true;else{g.inning++;g.half=0}}else{if(g.scores[1-att()]>g.scores[att()])g.over=true;else g.half=1}if(!g.over){g.o=0;clear();g.bases=[false,false,false]}}g.pending=false;}
 return {att,legal,options,probabilities,drawInfo,resolvePlay}}
-const TTL=86400000,headers={'content-type':'application/json; charset=utf-8','cache-control':'no-store'};
+const TURN_MS=30000, TTL=86400000,headers={'content-type':'application/json; charset=utf-8','cache-control':'no-store'};
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers});
 const error=(msg,status=400)=>json({error:msg},status);
 function validDeck(d){return Array.isArray(d)&&d.length===2&&d.every((x,t)=>Array.isArray(x)&&x.length===5&&new Set(x).size===5&&x.every(i=>Number.isInteger(i)&&i>=0&&i<[A,D][t].length))}
 function freshGame(d0,d1){return {p:[player(d0),player(d1)],first:rand()<.5?0:1,half:0,inning:1,scores:[0,0],bases:[false,false,false],b:0,s:0,o:0,log:[],over:false,turn:0}}
 function snapshot(room,i){
- const g=room.game,base={code:room.code,you:i,players:room.players.map(p=>({name:p.name})),ready:room.moves.map(x=>x!==null),expires:room.expires,started:!!g};
+ const g=room.game,base={code:room.code,you:i,players:room.players.map(p=>({name:p.name})),ready:room.moves.map(x=>x!==null),expires:room.expires,started:!!g,deadline:room.deadline||null,serverNow:Date.now(),timeLimit:TURN_MS};
  if(!g)return base;
  const last=g.last?{...g.last,probs:g.last.probs.map((p,k)=>({r:g.last.cards[k][3]==='roulette'?p.r:10,k:g.last.cards[k][3]==='knuckle'?p.k:20}))}:null;
- return {...base,game:{first:g.first,half:g.half,inning:g.inning,scores:g.scores,bases:g.bases,b:g.b,s:g.s,o:g.o,over:g.over,turn:g.turn,p:g.p.map((p,k)=>k===i?{cost:p.cost,hand:p.hand,r:p.r,k:p.k}:{cost:p.cost}),last,events:room.events.slice(0,40)}};
+ return {...base,game:{first:g.first,half:g.half,inning:g.inning,scores:g.scores,bases:g.bases,b:g.b,s:g.s,o:g.o,over:g.over,turn:g.turn,ending:g.ending||null,p:g.p.map((p,k)=>k===i?{cost:p.cost,hand:p.hand,r:p.r,k:p.k}:{cost:p.cost}),last,events:room.events.slice(0,40)}};
 }
 const cleanName=s=>typeof s==='string'?s.trim().slice(0,16)||'プレイヤー':'プレイヤー';
 const validToken=t=>typeof t==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(t);
@@ -33,7 +33,9 @@ export class MatchRoom {
  constructor(ctx){this.ctx=ctx;this.sql=ctx.storage.sql;this.sql.exec('CREATE TABLE IF NOT EXISTS room (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')}
  load(){let rows=this.sql.exec('SELECT data FROM room WHERE id=1').toArray();return rows.length?JSON.parse(rows[0].data):null}
  save(r){this.sql.exec('INSERT INTO room(id,data) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',JSON.stringify(r))}
- async alarm(){const r=this.load();if(r&&r.expires<=Date.now())this.sql.exec('DELETE FROM room')}
+ async schedule(r){await this.ctx.storage.setAlarm(r.game&&!r.game.over&&r.deadline?Math.min(r.expires,r.deadline):r.expires)}
+ expireTurn(r){if(!r.game||r.game.over||!r.deadline||Date.now()<r.deadline)return false;const missing=r.moves.map(x=>x===null);if(!missing.some(Boolean))return false;r.game.over=true;r.game.ending={reason:'timeout',winner:missing[0]&&missing[1]?null:missing[0]?1:0};r.deadline=null;this.save(r);return true}
+ async alarm(){const r=this.load();if(!r)return;if(r.expires<=Date.now()){this.sql.exec('DELETE FROM room');return}this.expireTurn(r);await this.schedule(r)}
  async fetch(request){
   let q;try{const raw=await request.text();if(raw.length>10000)return error('リクエストが大きすぎます',413);q=JSON.parse(raw)}catch{return error('無効なリクエスト')}
   if(!q||typeof q!=='object')return error('無効なリクエスト');
@@ -50,12 +52,14 @@ export class MatchRoom {
    if(room.players.length>=2)return error('このルームは満員です',409);
    if(!validDeck(q.deck)||!validToken(q.token))return error('デッキまたは接続情報が不正です');
    room.players.push({name:cleanName(q.name),token:q.token,deck:q.deck});i=1;
-   room.game=freshGame(room.players[0].deck,room.players[1].deck);this.save(room);return json(snapshot(room,i));
+   room.game=freshGame(room.players[0].deck,room.players[1].deck);room.deadline=Date.now()+TURN_MS;this.save(room);await this.schedule(room);return json(snapshot(room,i));
   }
   if(i<0)return error('接続情報が無効です',403);
+  if(room.game&&!room.game.over&&!room.deadline){room.deadline=Date.now()+TURN_MS;this.save(room);await this.schedule(room)}
+  if(this.expireTurn(room)){await this.schedule(room);return json(snapshot(room,i))}
   if(q.action==='state'||q.action==='join')return json(snapshot(room,i));
   if(q.action!=='play')return error('不明な操作です');
-  let g=room.game;if(!g||g.over)return error('対戦中ではありません',409);
+  let g=room.game;if(g?.over)return json(snapshot(room,i));if(!g)return error('対戦中ではありません',409);
   if(q.turn!==g.turn||room.moves[i]!==null)return json(snapshot(room,i));
   let e=engine(g),card=e.options(i)[q.index];
   if(!Number.isInteger(q.index)||q.index<0||q.index>4||!card||!e.legal(card,g.p[i]))return error('このカードは使用できません');
@@ -67,9 +71,9 @@ export class MatchRoom {
    if(parts.length>1)g.last.draw=e.drawInfo(parts,r);
    e.resolvePlay(a,b,...cs,r);
    room.events.unshift({turn:g.turn,cards:cs.map(c=>({name:c[0],cost:c[1]})),w,result:g.last.result,scores:g.scores.slice()});
-   room.events=room.events.slice(0,80);g.log=[];room.moves=[null,null];
+   room.events=room.events.slice(0,80);g.log=[];room.moves=[null,null];room.deadline=g.over?null:Date.now()+TURN_MS+2500;
   }
-  this.save(room);return json(snapshot(room,i));
+  this.save(room);await this.schedule(room);return json(snapshot(room,i));
  }
 }
 const allowed='https://tomo0214wakuwakumath.github.io';
@@ -77,7 +81,7 @@ function cors(r,origin){const h=new Headers(r.headers);if(origin===allowed){h.se
 export default {async fetch(request,env){
  const origin=request.headers.get('Origin'),u=new URL(request.url);
  if(request.method==='OPTIONS')return cors(new Response(null,{status:204}),origin);
- if(request.method==='GET'&&u.pathname==='/')return cors(json({game:'BASEBALL TACTICS',online:true,version:1}),origin);
+ if(request.method==='GET'&&u.pathname==='/')return cors(json({game:'BASEBALL TACTICS',online:true,version:2,timeLimit:TURN_MS}),origin);
  if(request.method!=='POST')return cors(error('Method not allowed',405),origin);
  let q;try{const raw=await request.text();if(raw.length>10000)return cors(error('Request too large',413),origin);q=JSON.parse(raw)}catch{return cors(error('Invalid JSON'),origin)}
  if(!q||typeof q!=='object')return cors(error('Invalid JSON'),origin);
